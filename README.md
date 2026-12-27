@@ -155,6 +155,7 @@ The Vite dev server proxies `/api` and `/ws` to `http://localhost:5000`. Open `h
 | `SIMULATION_INTERVAL_MS` | No | `3000` | Delivery interval (capped ≤ `3000ms`) |
 | `GEMINI_API_KEY` | No | — | Google Gemini API key (backend only) |
 | `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Gemini model ID (swappable) |
+| `GEMINI_MAX_RPM` | No | `8` | Shared per-instance Gemini RPM cap (Free Tier safe) |
 
 ### Frontend (`frontend/.env`)
 | Variable | Required | Description |
@@ -264,10 +265,22 @@ Gemini never calculates authoritative match statistics. `buildVerifiedMatchConte
 
 ---
 
+## Gemini AI Request & Quota Management
+
+To stay safely within Google Gemini Free Tier limits (`15 RPM` on `gemini-3.5-flash-lite`) while simulating deliveries every `3s`:
+
+- **Centralized Shared Limiter (`geminiRateLimiter.js`):** All AI callers share a sliding-window limiter capped at **`8` requests/minute** (`GEMINI_MAX_RPM=8`), reserving `2` slots for interactive user requests (`Ask the Match`, `Chat Moderation`) over background AI tasks.
+- **Deduplication & Caching:** Concurrent identical requests share one in-flight Promise via `dedupeKey`, and identical state queries reuse a `30s` result cache.
+- **Selective AI Commentary:** Gemini commentary runs asynchronously only on wickets, boundaries (`4`/`6`), end-of-over balls, and `50`-run team milestones; routine deliveries use deterministic templates.
+- **Selective Win Probability Explanations:** Numeric Monte Carlo probabilities calculate and broadcast on **every** ball immediately; Gemini explanations run asynchronously only on chase start, wickets, boundaries, `>= 5%` probability swings, match completion, or at a controlled interval (`>= 6` balls and `>= 20s`).
+- **HTTP 429 Cooldown & Fallbacks:** Upstream `429` / `RESOURCE_EXHAUSTED` responses respect `Retry-After` and apply exponential backoff with jitter (`15s → 30s → 60s → 120s`), blocking further Gemini calls during cooldown while deterministic fallbacks keep commentary, Ask the Match, chat moderation, and win probability running without ever delaying cricket simulation or WebSockets.
+
+---
+
 ## Testing & Load Testing
 
 ```bash
-# Run full backend unit + MongoDB Atlas integration suite (50 tests)
+# Run full backend unit + MongoDB Atlas integration suite (59 tests)
 cd backend && npm test
 
 # Benchmark Monte Carlo win probability latency & event-loop lag

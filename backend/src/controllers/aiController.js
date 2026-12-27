@@ -33,6 +33,9 @@ export const askMatchQuestion = asyncHandler(async (req, res) => {
   }
 
   res.setHeader('X-AI-Source', result.source);
+  if (result.rateLimited) {
+    res.setHeader('X-AI-Rate-Limited', 'true');
+  }
   res.status(200).json({ answer: result.answer });
 });
 

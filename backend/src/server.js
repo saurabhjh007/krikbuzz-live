@@ -130,7 +130,7 @@ const startServer = async () => {
         console.error('[predictions] Failed to lock/score over:', error.message);
       });
 
-    // Fire-and-forget async AI commentary (never blocks live ball delivery)
+    // Fire-and-forget selective async AI commentary (never blocks live ball delivery)
     if (aiClient.isAvailable()) {
       void Match.findOne({ matchId: ball.matchId })
         .select('battingTeam runs wickets overs runRate')

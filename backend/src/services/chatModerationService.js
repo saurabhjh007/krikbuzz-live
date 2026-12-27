@@ -1,16 +1,19 @@
+import crypto from 'node:crypto';
+import { invokeWithLimiter } from './geminiRateLimiter.js';
+
 /**
  * Pluggable chat moderation service.
  * Phase 6 uses a deterministic fallback policy.
  * Phase 7 plugs Gemini AI moderation in via setModerationProvider() while keeping
- * this fallback active whenever AI is unavailable or times out.
+ * this fallback active whenever AI is unavailable, rate-limited, or times out.
  */
 
 const BLOCKED_PATTERNS = [
-  /\b(kill\s+yourself|kys|i\s+will\s+kill\s+you|murder\s+you|die\s+you)\b/i,
-  /\b(terrorist|rape|rapist|lynch)\b/i,
+  /\b(kill\s+yourself|kys|i\s+will\s+kill\s+you|murder\s+you|die\s+you|shoot\s+you|hang\s+yourself)\b/i,
+  /\b(terrorist|rape|rapist|lynch|pedophile)\b/i,
   /\b(fuck\s+you|fucking\s+idiot|motherfucker|asshole|bitch|bastard|slut|whore|cunt|dickhead|retard|faggot|nigger|chutiya|madarchod|behenchod|bhosdike|harami|randi)\b/i,
   /\b(go\s+back\s+to\s+your\s+country|hate\s+all\s+\w+)\b/i,
-  /\b(you\s+are\s+a\s+(loser|moron|scum|vermin|trash))\b/i,
+  /\b(you\s+are\s+a\s+(loser|moron|scum|vermin|trash|idiots?))\b/i,
 ];
 
 let externalModerationProvider = null;
@@ -83,20 +86,28 @@ export async function moderateChatMessage(text) {
  * Builds a Gemini-backed moderation provider that classifies harassment, hate speech,
  * threats, and targeted abuse. Falls back safely to deterministic moderation on failure.
  */
-export function createGeminiModerationProvider(aiClient) {
+export function createGeminiModerationProvider(aiClient, { rateLimiter = null } = {}) {
   return async (text) => {
     if (!aiClient?.isAvailable()) {
       return null;
     }
 
-    const raw = await aiClient.generateText({
-      systemInstruction:
-        'You are a strict live-sports chat moderator. Detect harassment, hate speech, threats, targeted abuse, slurs, or serious abusive content. Normal cricket banter (e.g. "what a smash", "unlucky bowler", "go team") is allowed. Respond ONLY with valid JSON: {"allowed": true} or {"allowed": false, "reason": "short reason"}.',
-      prompt: `Message to moderate: ${JSON.stringify(text)}`,
-      temperature: 0,
-      maxOutputTokens: 60,
-      timeoutMs: 3000,
-    });
+    const normalized = String(text || '').trim().toLowerCase();
+    const digest = crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+    const dedupeKey = `moderation:${digest}`;
+
+    const raw = await invokeWithLimiter(
+      aiClient,
+      {
+        systemInstruction:
+          'You are a strict live-sports chat moderator. Detect harassment, hate speech, threats, targeted abuse, slurs, or serious abusive content. Normal cricket banter (e.g. "what a smash", "unlucky bowler", "go team") is allowed. Respond ONLY with valid JSON: {"allowed": true} or {"allowed": false, "reason": "short reason"}.',
+        prompt: `Message to moderate: ${JSON.stringify(text)}`,
+        temperature: 0,
+        maxOutputTokens: 60,
+        timeoutMs: 3000,
+      },
+      { dedupeKey, priority: 'interactive', rateLimiter }
+    );
 
     const cleaned = raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
     const parsed = JSON.parse(cleaned);

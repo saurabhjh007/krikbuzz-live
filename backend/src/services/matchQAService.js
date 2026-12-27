@@ -2,6 +2,7 @@ import { Ball } from '../models/Ball.js';
 import { Match } from '../models/Match.js';
 import { calculateMatchScore } from '../utils/scoreCalculator.js';
 import { getAIClient } from './aiClient.js';
+import { GeminiRateLimitError, invokeWithLimiter } from './geminiRateLimiter.js';
 import { buildFallbackExplanation } from './winProbabilityService.js';
 
 const UNAVAILABLE_MESSAGE =
@@ -101,6 +102,8 @@ export async function buildVerifiedMatchContext(matchId) {
 
   return {
     matchId: match.matchId,
+    cycle,
+    lastSeq: match.lastSeq || 0,
     title: match.title,
     format: match.format,
     oversLimit: match.oversLimit,
@@ -214,7 +217,12 @@ export function answerQuestionFromContext(question, ctx) {
 /**
  * Answers user questions grounded strictly in verified MongoDB match statistics.
  */
-export async function askTheMatch({ matchId, question, aiClient = getAIClient() }) {
+export async function askTheMatch({
+  matchId,
+  question,
+  aiClient = getAIClient(),
+  rateLimiter = null,
+}) {
   const ctx = await buildVerifiedMatchContext(matchId);
   if (!ctx) {
     return null;
@@ -246,32 +254,54 @@ export async function askTheMatch({ matchId, question, aiClient = getAIClient() 
   };
 
   if (aiClient?.isAvailable()) {
+    const normQ = String(question || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const dedupeKey = `ask:${ctx.matchId}:${ctx.cycle || 1}:${ctx.lastSeq || 0}:${normQ}`;
     try {
-      const answer = await aiClient.generateText({
-        systemInstruction:
-          'You are Krikbuzz Live Match AI. Answer the user question concisely (1-3 sentences) using ONLY the verified JSON match context provided. Never invent, extrapolate, or calculate new statistics. If the question cannot be answered strictly from the provided JSON context (including future predictions or outside trivia), reply: "That information is unavailable in the stored match data."',
-        prompt: `Verified match context JSON:\n${JSON.stringify(promptContext)}\n\nQuestion: ${question}`,
-        temperature: 0.1,
-        maxOutputTokens: 160,
-        timeoutMs: 4500,
-      });
+      const answer = await invokeWithLimiter(
+        aiClient,
+        {
+          systemInstruction:
+            'You are Krikbuzz Live Match AI. Answer the user question concisely (1-3 sentences) using ONLY the verified JSON match context provided. Never invent, extrapolate, or calculate new statistics. If the question cannot be answered strictly from the provided JSON context (including future predictions or outside trivia), reply: "That information is unavailable in the stored match data."',
+          prompt: `Verified match context JSON:\n${JSON.stringify(promptContext)}\n\nQuestion: ${question}`,
+          temperature: 0.1,
+          maxOutputTokens: 160,
+          timeoutMs: 4500,
+        },
+        { dedupeKey, priority: 'interactive', rateLimiter }
+      );
 
-      return { answer, source: 'gemini' };
+      return { answer, source: 'gemini', rateLimited: false };
     } catch (error) {
-      console.warn('[ask-match] Gemini unavailable, using deterministic grounded answer:', error.message);
+      const rateLimited = error instanceof GeminiRateLimitError;
+      console.warn(
+        `[ask-match] Using deterministic fallback (${rateLimited ? 'rate-limited' : error.message}).`
+      );
+      const groundedAnswer = answerQuestionFromContext(question, ctx);
+      return {
+        answer: rateLimited
+          ? `${groundedAnswer} (Live AI is temporarily rate-limited; answered from verified match stats.)`
+          : groundedAnswer,
+        source: 'fallback',
+        rateLimited,
+      };
     }
   }
 
   return {
     answer: answerQuestionFromContext(question, ctx),
     source: 'fallback',
+    rateLimited: false,
   };
 }
 
 /**
  * Generates a concise innings/match summary grounded strictly in verified stats.
  */
-export async function generateInningsSummary({ matchId, aiClient = getAIClient() }) {
+export async function generateInningsSummary({
+  matchId,
+  aiClient = getAIClient(),
+  rateLimiter = null,
+}) {
   const ctx = await buildVerifiedMatchContext(matchId);
   if (!ctx) {
     return null;
@@ -286,31 +316,36 @@ export async function generateInningsSummary({ matchId, aiClient = getAIClient()
         (ctx.target ? ` Target: ${ctx.target} (RRR ${ctx.requiredRunRate ?? 'N/A'}).` : '');
 
   if (aiClient?.isAvailable() && ctx.totalBallsRecorded > 0) {
+    const dedupeKey = `summary:${ctx.matchId}:${ctx.cycle || 1}:${ctx.lastSeq || 0}`;
     try {
-      const summary = await aiClient.generateText({
-        systemInstruction:
-          'Summarize the current cricket match state in 2 crisp sentences using ONLY the verified JSON statistics provided. Do not invent facts or stats.',
-        prompt: JSON.stringify({
-          title: ctx.title,
-          status: ctx.status,
-          battingTeam: ctx.battingTeam,
-          runs: ctx.runs,
-          wickets: ctx.wickets,
-          overs: ctx.overs,
-          runRate: ctx.runRate,
-          target: ctx.target,
-          requiredRunRate: ctx.requiredRunRate,
-          topBatter: ctx.topBatter,
-          topBowler: ctx.topBowler,
-          lastCompletedOver: ctx.lastCompletedOver,
-        }),
-        temperature: 0.3,
-        maxOutputTokens: 120,
-        timeoutMs: 4500,
-      });
+      const summary = await invokeWithLimiter(
+        aiClient,
+        {
+          systemInstruction:
+            'Summarize the current cricket match state in 2 crisp sentences using ONLY the verified JSON statistics provided. Do not invent facts or stats.',
+          prompt: JSON.stringify({
+            title: ctx.title,
+            status: ctx.status,
+            battingTeam: ctx.battingTeam,
+            runs: ctx.runs,
+            wickets: ctx.wickets,
+            overs: ctx.overs,
+            runRate: ctx.runRate,
+            target: ctx.target,
+            requiredRunRate: ctx.requiredRunRate,
+            topBatter: ctx.topBatter,
+            topBowler: ctx.topBowler,
+            lastCompletedOver: ctx.lastCompletedOver,
+          }),
+          temperature: 0.3,
+          maxOutputTokens: 120,
+          timeoutMs: 4500,
+        },
+        { dedupeKey, priority: 'background', rateLimiter }
+      );
       return { summary, source: 'gemini' };
     } catch (error) {
-      console.warn('[ai-summary] Gemini unavailable, using fallback:', error.message);
+      console.warn('[ai-summary] Using fallback:', error.message);
     }
   }
 
@@ -326,6 +361,7 @@ export async function generateWinProbabilityExplanation({
   previousPrediction = null,
   lastBall = null,
   aiClient = getAIClient(),
+  rateLimiter = null,
 }) {
   const fallback = buildFallbackExplanation(prediction);
   if (!prediction || !aiClient?.isAvailable()) {
@@ -371,18 +407,24 @@ export async function generateWinProbabilityExplanation({
       : null,
   };
 
+  const dedupeKey = `winprob-explain:${prediction.matchId}:${prediction.cycle || 1}:${prediction.seq || 0}`;
+
   try {
-    const explanation = await aiClient.generateText({
-      systemInstruction:
-        'You are Krikbuzz Live Match AI. Explain in 1-2 concise sentences why the win probability stands at these exact percentages or shifted, using ONLY the verified JSON context and factors provided. NEVER alter or recalculate the supplied percentages, and NEVER invent player stats or match events.',
-      prompt: `Verified win probability context:\n${JSON.stringify(verifiedContext)}`,
-      temperature: 0.2,
-      maxOutputTokens: 110,
-      timeoutMs: 3500,
-    });
+    const explanation = await invokeWithLimiter(
+      aiClient,
+      {
+        systemInstruction:
+          'You are Krikbuzz Live Match AI. Explain in 1-2 concise sentences why the win probability stands at these exact percentages or shifted, using ONLY the verified JSON context and factors provided. NEVER alter or recalculate the supplied percentages, and NEVER invent player stats or match events.',
+        prompt: `Verified win probability context:\n${JSON.stringify(verifiedContext)}`,
+        temperature: 0.2,
+        maxOutputTokens: 110,
+        timeoutMs: 3500,
+      },
+      { dedupeKey, priority: 'background', useCache: false, rateLimiter }
+    );
     return { explanation, source: 'gemini' };
   } catch (error) {
-    console.warn('[win-prob-ai] Gemini unavailable, using fallback explanation:', error.message);
+    console.warn('[win-prob-ai] Using fallback explanation:', error.message);
     return { explanation: fallback, source: 'fallback' };
   }
 }

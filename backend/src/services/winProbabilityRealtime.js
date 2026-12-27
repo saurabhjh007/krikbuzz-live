@@ -9,6 +9,40 @@ import {
   updateCachedWinProbability,
 } from './winProbabilityService.js';
 
+const EXPLANATION_SWING_THRESHOLD = 5.0;
+const EXPLANATION_MIN_BALL_INTERVAL = 6;
+const EXPLANATION_MIN_TIME_INTERVAL_MS = 20_000;
+
+/**
+ * Selective Gemini trigger for win-probability explanations so numeric probabilities
+ * update every ball without exhausting Free Tier RPM limits.
+ */
+export function shouldExplainWinProbability({
+  prediction,
+  previousPrediction = null,
+  lastBall = null,
+  lastExplained = null,
+  now = Date.now(),
+}) {
+  if (!prediction?.available) return false;
+  if (!previousPrediction || !previousPrediction.available) return true;
+  if (prediction.cycle !== previousPrediction.cycle) return true;
+  if (prediction.status === 'DECIDED' || prediction.status === 'TIE') return true;
+  if (lastBall?.isWicket) return true;
+  if (lastBall?.batRuns === 4 || lastBall?.batRuns === 6) return true;
+
+  const swing = Math.abs(
+    prediction.battingTeamProbability - previousPrediction.battingTeamProbability
+  );
+  if (swing >= EXPLANATION_SWING_THRESHOLD) return true;
+
+  if (!lastExplained || lastExplained.cycle !== prediction.cycle) return true;
+
+  const ballDelta = prediction.seq - lastExplained.seq;
+  const elapsedMs = now - lastExplained.timestamp;
+  return ballDelta >= EXPLANATION_MIN_BALL_INTERVAL && elapsedMs >= EXPLANATION_MIN_TIME_INTERVAL_MS;
+}
+
 /**
  * Subscribes to match state updates and recalculates + broadcasts win probability
  * asynchronously without ever delaying ball persistence or ball WebSocket fanout.
@@ -17,9 +51,12 @@ import {
 export function attachWinProbabilityHandlers({
   connectionManager = defaultConnectionManager,
   aiClientProvider = getAIClient,
+  rateLimiter = null,
   simulationCount,
+  nowFn = () => Date.now(),
 } = {}) {
   const latestSeenByMatch = new Map();
+  const lastAiExplainedByMatch = new Map();
 
   const isStale = (matchId, cycle, seq) => {
     const latest = latestSeenByMatch.get(matchId);
@@ -50,6 +87,7 @@ export function attachWinProbabilityHandlers({
           return;
         }
 
+        // Always broadcast numeric probabilities immediately, independently of Gemini
         connectionManager.broadcastEvent(matchId, {
           type: 'win_probability',
           data: prediction,
@@ -60,12 +98,29 @@ export function attachWinProbabilityHandlers({
           return;
         }
 
+        const lastExplained = lastAiExplainedByMatch.get(matchId) || null;
+        if (
+          !shouldExplainWinProbability({
+            prediction,
+            previousPrediction,
+            lastBall: ball,
+            lastExplained,
+            now: nowFn(),
+          })
+        ) {
+          return;
+        }
+
+        // Mark checkpoint immediately so concurrent/adjacent balls respect the controlled interval
+        lastAiExplainedByMatch.set(matchId, { cycle, seq, timestamp: nowFn() });
+
         // Fire-and-forget async AI explanation; never changes percentages or blocks updates
         void generateWinProbabilityExplanation({
           prediction,
           previousPrediction,
           lastBall: ball,
           aiClient,
+          rateLimiter,
         })
           .then(async ({ explanation, source }) => {
             if (source !== 'gemini' || isStale(matchId, cycle, seq)) {

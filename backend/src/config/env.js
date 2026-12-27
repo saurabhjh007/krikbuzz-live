@@ -56,6 +56,7 @@ export const env = Object.freeze({
   ),
   geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
   geminiModel: (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim(),
+  geminiMaxRpm: parsePositiveInt(process.env.GEMINI_MAX_RPM, 8, 'GEMINI_MAX_RPM'),
   winProbSimulations: parsePositiveInt(
     process.env.WIN_PROB_SIMULATIONS,
     10000,
