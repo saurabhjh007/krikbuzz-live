@@ -55,6 +55,11 @@ export const env = Object.freeze({
   ),
   geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
   geminiModel: (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim(),
+  winProbSimulations: parsePositiveInt(
+    process.env.WIN_PROB_SIMULATIONS,
+    10000,
+    'WIN_PROB_SIMULATIONS'
+  ),
 });
 
 export function validateEnv({ requireDb = env.isProduction, requireJwt = env.isProduction } = {}) {

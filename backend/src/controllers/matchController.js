@@ -1,6 +1,7 @@
 import { AppError } from '../middleware/errorMiddleware.js';
 import { Match } from '../models/Match.js';
 import { getBallsSince } from '../services/cricketEngine.js';
+import { getMatchWinProbabilityAndHistory } from '../services/winProbabilityService.js';
 import { getOrCreateSimulator } from '../simulator/matchSimulator.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
@@ -75,6 +76,20 @@ export const getMatchBalls = asyncHandler(async (req, res) => {
 
   const balls = await getBallsSince(matchId, since);
   res.status(200).json({ balls });
+});
+
+export const getMatchWinProbability = asyncHandler(async (req, res) => {
+  const matchId = validateMatchId(req.params.id);
+  const result = await getMatchWinProbabilityAndHistory(matchId);
+  if (!result) {
+    throw new AppError(`Match not found: ${matchId}`, 404);
+  }
+
+  res.status(200).json({
+    matchId,
+    winProbability: result.winProbability,
+    history: result.history,
+  });
 });
 
 export const triggerSimulation = asyncHandler(async (req, res) => {

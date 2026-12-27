@@ -9,6 +9,7 @@ import { LoadingState } from '../components/common/LoadingState';
 import { LeaderboardTable } from '../components/leaderboard/LeaderboardTable';
 import { OverChart } from '../components/match/OverChart';
 import { PlayerTables } from '../components/match/PlayerTables';
+import { WinProbability } from '../components/match/WinProbability';
 import { PredictionPanel } from '../components/predictions/PredictionPanel';
 import { ScoreHero } from '../components/scoreboard/ScoreHero';
 import { useMatch } from '../hooks/useMatch';
@@ -33,6 +34,10 @@ export function MatchCentre() {
     chatMessages,
     myPredictions,
     aiSummary,
+    winProbability,
+    winProbHistory,
+    winProbLoading,
+    winProbUpdating,
     loading,
     error,
     wsStatus,
@@ -90,6 +95,12 @@ export function MatchCentre() {
       {/* Desktop 12-column live broadcast layout; mobile switches cleanly by tab */}
       <div className="grid gap-6 lg:grid-cols-12">
         <div className={`space-y-6 lg:col-span-8 ${mobileTab === 'live' ? 'block' : 'hidden lg:block'}`}>
+          <WinProbability
+            winProbability={winProbability}
+            history={winProbHistory}
+            loading={winProbLoading}
+            updating={winProbUpdating}
+          />
           <PlayerTables match={match} />
           <OverChart overSummaries={match.overSummaries || []} />
           <CommentaryFeed balls={balls} />

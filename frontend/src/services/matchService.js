@@ -59,6 +59,11 @@ export async function fetchMatchSummary(matchId) {
   return data;
 }
 
+export async function fetchWinProbability(matchId) {
+  const { data } = await api.get(`/matches/${encodeURIComponent(matchId)}/win-probability`);
+  return data;
+}
+
 export async function triggerAdminSimulation(matchId, action = 'step') {
   const { data } = await api.post(`/matches/${encodeURIComponent(matchId)}/simulate`, { action });
   return data;

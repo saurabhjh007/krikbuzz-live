@@ -8,6 +8,7 @@ import {
 } from '../utils/scoreCalculator.js';
 
 const ballListeners = new Set();
+const matchUpdateListeners = new Set();
 
 /**
  * Registers a listener invoked strictly AFTER a delivery is persisted in MongoDB.
@@ -20,12 +21,33 @@ export function onBallPersisted(listener) {
   };
 }
 
+/**
+ * Registers a listener invoked AFTER Match scoreboard totals are updated in MongoDB.
+ * Receives `{ match, ball, score }`. Returns an unsubscribe function.
+ */
+export function onMatchUpdated(listener) {
+  matchUpdateListeners.add(listener);
+  return () => {
+    matchUpdateListeners.delete(listener);
+  };
+}
+
 const notifyBallPersisted = (ball) => {
   for (const listener of ballListeners) {
     try {
       listener(ball);
     } catch (error) {
       console.error('[engine] Ball listener error:', error.message);
+    }
+  }
+};
+
+const notifyMatchUpdated = (payload) => {
+  for (const listener of matchUpdateListeners) {
+    try {
+      listener(payload);
+    } catch (error) {
+      console.error('[engine] Match update listener error:', error.message);
     }
   }
 };
@@ -400,6 +422,8 @@ export async function recordDelivery(matchId, deliveryInput) {
     },
     { returnDocument: 'after' }
   );
+
+  notifyMatchUpdated({ match: updatedMatch, ball: savedBall, score: nextScore });
 
   return { match: updatedMatch, ball: savedBall, score: nextScore };
 }

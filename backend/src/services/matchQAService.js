@@ -2,6 +2,7 @@ import { Ball } from '../models/Ball.js';
 import { Match } from '../models/Match.js';
 import { calculateMatchScore } from '../utils/scoreCalculator.js';
 import { getAIClient } from './aiClient.js';
+import { buildFallbackExplanation } from './winProbabilityService.js';
 
 const UNAVAILABLE_MESSAGE =
   'That information is unavailable in the stored match data. I can answer questions about the current score, wickets, overs, run rate, batters, bowlers, extras, and recent overs.';
@@ -315,3 +316,74 @@ export async function generateInningsSummary({ matchId, aiClient = getAIClient()
 
   return { summary: fallbackSummary, source: 'fallback' };
 }
+
+/**
+ * Uses Gemini asynchronously to explain the calculated win probability in plain cricket terms.
+ * Never alters numerical probabilities and falls back cleanly if Gemini is unavailable.
+ */
+export async function generateWinProbabilityExplanation({
+  prediction,
+  previousPrediction = null,
+  lastBall = null,
+  aiClient = getAIClient(),
+}) {
+  const fallback = buildFallbackExplanation(prediction);
+  if (!prediction || !aiClient?.isAvailable()) {
+    return { explanation: fallback, source: 'fallback' };
+  }
+
+  const prevPct =
+    previousPrediction?.available && prediction.available
+      ? previousPrediction.battingTeamProbability
+      : null;
+  const probDelta =
+    prevPct !== null && prediction.available
+      ? Math.round((prediction.battingTeamProbability - prevPct) * 10) / 10
+      : null;
+
+  const verifiedContext = {
+    available: prediction.available,
+    status: prediction.status,
+    innings: prediction.innings,
+    battingTeam: prediction.battingTeam,
+    bowlingTeam: prediction.bowlingTeam,
+    battingTeamProbability: prediction.battingTeamProbability,
+    bowlingTeamProbability: prediction.bowlingTeamProbability,
+    previousBattingProbability: prevPct,
+    probabilityDelta: probDelta,
+    currentScore: prediction.currentScore,
+    overs: prediction.overs,
+    target: prediction.target,
+    runsRemaining: prediction.runsRemaining,
+    ballsRemaining: prediction.ballsRemaining,
+    wicketsRemaining: prediction.wicketsRemaining,
+    currentRunRate: prediction.currentRunRate,
+    requiredRunRate: prediction.requiredRunRate,
+    projectedScore: prediction.projectedScore,
+    factors: prediction.explanationFactors,
+    lastDelivery: lastBall
+      ? {
+          result: lastBall.result,
+          runs: lastBall.runs,
+          isWicket: lastBall.isWicket,
+          extraType: lastBall.extraType,
+        }
+      : null,
+  };
+
+  try {
+    const explanation = await aiClient.generateText({
+      systemInstruction:
+        'You are Krikbuzz Live Match AI. Explain in 1-2 concise sentences why the win probability stands at these exact percentages or shifted, using ONLY the verified JSON context and factors provided. NEVER alter or recalculate the supplied percentages, and NEVER invent player stats or match events.',
+      prompt: `Verified win probability context:\n${JSON.stringify(verifiedContext)}`,
+      temperature: 0.2,
+      maxOutputTokens: 110,
+      timeoutMs: 3500,
+    });
+    return { explanation, source: 'gemini' };
+  } catch (error) {
+    console.warn('[win-prob-ai] Gemini unavailable, using fallback explanation:', error.message);
+    return { explanation: fallback, source: 'fallback' };
+  }
+}
+

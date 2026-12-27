@@ -12,6 +12,7 @@ import {
 import { onBallPersisted } from './services/cricketEngine.js';
 import { getLeaderboard } from './services/leaderboardService.js';
 import { handleBallForPredictions } from './services/predictionService.js';
+import { attachWinProbabilityHandlers } from './services/winProbabilityRealtime.js';
 import { startDemoSimulator, stopAllSimulators } from './simulator/matchSimulator.js';
 import { connectionManager } from './websocket/connectionManager.js';
 import { attachWebSocketServer } from './websocket/websocketServer.js';
@@ -106,6 +107,7 @@ const startServer = async () => {
   // Created explicitly so the native WebSocket server (ws) attaches cleanly to /ws
   server = http.createServer(app);
   wsController = attachWebSocketServer(server);
+  attachWinProbabilityHandlers({ connectionManager, aiClientProvider: () => aiClient });
 
   // Lock & score over predictions automatically whenever a ball is persisted
   onBallPersisted((ball) => {

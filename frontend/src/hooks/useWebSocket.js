@@ -14,15 +14,28 @@ export function useWebSocket({
   onChat,
   onLeaderboard,
   onCommentary,
+  onWinProbability,
 }) {
   const [status, setStatus] = useState('disconnected'); // connecting | connected | reconnecting | disconnected
   const lastSeqRef = useRef(Math.max(0, initialSince));
   const seenSeqRef = useRef(new Set());
-  const callbacksRef = useRef({ onBall, onChat, onLeaderboard, onCommentary });
+  const callbacksRef = useRef({
+    onBall,
+    onChat,
+    onLeaderboard,
+    onCommentary,
+    onWinProbability,
+  });
 
   useEffect(() => {
-    callbacksRef.current = { onBall, onChat, onLeaderboard, onCommentary };
-  }, [onBall, onChat, onLeaderboard, onCommentary]);
+    callbacksRef.current = {
+      onBall,
+      onChat,
+      onLeaderboard,
+      onCommentary,
+      onWinProbability,
+    };
+  }, [onBall, onChat, onLeaderboard, onCommentary, onWinProbability]);
 
   useEffect(() => {
     if (initialSince > lastSeqRef.current) {
@@ -89,6 +102,8 @@ export function useWebSocket({
           callbacksRef.current.onLeaderboard?.(payload);
         } else if (payload?.type === 'commentary' && payload.seq) {
           callbacksRef.current.onCommentary?.(payload);
+        } else if (payload?.type === 'win_probability' && payload.data) {
+          callbacksRef.current.onWinProbability?.(payload.data);
         }
       };
 

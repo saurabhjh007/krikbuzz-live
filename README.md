@@ -175,6 +175,7 @@ The Vite dev server proxies `/api` and `/ws` to `http://localhost:5000`. Open `h
 | `GET` | `/api/matches` | Public | Lists matches with live scoreboard summary |
 | `GET` | `/api/matches/:id/details` | Public | Full backend-calculated stats, batters, bowlers, overs |
 | `GET` | `/api/matches/:id/balls?since=<seq>` | Public | Returns `{ balls: [] }` with `seq > since` ascending |
+| `GET` | `/api/matches/:id/win-probability` | Public | Latest Monte Carlo win probability + real history snapshots |
 | `POST` | `/api/matches/:id/predictions` | JWT | Submit `{ innings, over, bucket }` (`0-5`, `6-10`, `11+`) |
 | `GET` | `/api/matches/:id/predictions/me` | JWT | Current user's prediction history |
 | `GET` | `/api/matches/:id/leaderboard` | Public | Ranked prediction leaderboard |
@@ -202,6 +203,7 @@ wss://<host>/ws?matchId=demo&since=100
 }
 ```
 Other live broadcast event types:
+- `{ "type": "win_probability", "data": { ... } }`
 - `{ "type": "chat", "message": { ... } }`
 - `{ "type": "leaderboard", "matchId": "...", "over": 4, "leaderboard": [...] }`
 - `{ "type": "commentary", "matchId": "...", "seq": 101, "commentary": "...", "source": "gemini" }`
@@ -252,11 +254,24 @@ Gemini never calculates authoritative match statistics. `buildVerifiedMatchConte
 
 ---
 
+## AI Win Probability Predictor — Model Assumptions & Calibration
+
+- **Simulation Count:** Configurable via `WIN_PROB_SIMULATIONS` in `backend/.env` (default `10000`). Can also be overridden per call in `computeWinProbability(..., { simulationCount })`.
+- **Baseline Delivery Weights:** Defined in `DEFAULT_DELIVERY_OUTCOMES` inside `backend/src/services/winProbabilityService.js` (`wide: 0.04`, `no-ball: 0.02`, `wicket: 0.05`, `0: 0.30`, `1: 0.32`, `2: 0.10`, `3: 0.02`, `4: 0.10`, `6: 0.05`), with modest lower-order adjustment when `wickets >= 7`.
+- **Statistical Honesty:** This is an **uncalibrated simulation-based estimate**, not trained on historical cricket datasets. During the 1st innings (no chase target), `available` is explicitly `false` alongside a simulation-based projected score so no fake win percentage is fabricated.
+- **Non-Blocking Execution:** Simulations yield to the Node event loop every `2,500` iterations (`CHUNK_SIZE`), cache/deduplicate by `(matchId, cycle, seq)`, and run Gemini explanations asynchronously without ever altering the numerical percentages or delaying ball broadcasts.
+- **Future Historical Calibration:** Replace `DEFAULT_DELIVERY_OUTCOMES` / `buildCumulativeOutcomes()` with empirical phase-, venue-, and wicket-bucket transition probabilities (e.g., powerplay overs `0–5`, middle `6–14`, death `15–19`) fitted from historical ball-by-ball datasets (such as Cricsheet) and validate calibration via Brier score / log-loss reliability curves.
+
+---
+
 ## Testing & Load Testing
 
 ```bash
-# Run full backend unit + MongoDB Atlas integration suite (39 tests)
+# Run full backend unit + MongoDB Atlas integration suite (50 tests)
 cd backend && npm test
+
+# Benchmark Monte Carlo win probability latency & event-loop lag
+cd backend && npm run benchmark:winprob
 
 # Run 50-client concurrent WebSocket load test against a running server
 cd backend && npm run loadtest:ws

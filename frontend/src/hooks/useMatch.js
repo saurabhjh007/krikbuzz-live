@@ -7,6 +7,7 @@ import {
   fetchMatchDetails,
   fetchMatchSummary,
   fetchMyPredictions,
+  fetchWinProbability,
 } from '../services/matchService';
 import { useAuth } from './useAuth';
 import { useWebSocket } from './useWebSocket';
@@ -19,12 +20,17 @@ export function useMatch(matchId = 'demo') {
   const [chatMessages, setChatMessages] = useState([]);
   const [myPredictions, setMyPredictions] = useState([]);
   const [aiSummary, setAiSummary] = useState(null);
+  const [winProbability, setWinProbability] = useState(null);
+  const [winProbHistory, setWinProbHistory] = useState([]);
+  const [winProbLoading, setWinProbLoading] = useState(true);
+  const [winProbUpdating, setWinProbUpdating] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [initialSince, setInitialSince] = useState(0);
   const [wsEnabled, setWsEnabled] = useState(false);
 
   const refreshTimerRef = useRef(null);
+  const winProbCycleRef = useRef(null);
 
   const refreshDetails = useCallback(async () => {
     try {
@@ -67,15 +73,17 @@ export function useMatch(matchId = 'demo') {
 
   const loadInitial = useCallback(async () => {
     setLoading(true);
+    setWinProbLoading(true);
     setError(null);
     setWsEnabled(false);
     try {
-      const [details, allBalls, lb, chat, summary] = await Promise.all([
+      const [details, allBalls, lb, chat, summary, winProbData] = await Promise.all([
         fetchMatchDetails(matchId),
         fetchBallsSince(matchId, 0),
         fetchLeaderboard(matchId),
         fetchChatMessages(matchId),
         fetchMatchSummary(matchId).catch(() => null),
+        fetchWinProbability(matchId).catch(() => null),
       ]);
 
       setMatch(details);
@@ -85,11 +93,18 @@ export function useMatch(matchId = 'demo') {
       setLeaderboard(lb);
       setChatMessages(chat);
       setAiSummary(summary);
+      if (winProbData) {
+        setWinProbability(winProbData.winProbability || null);
+        setWinProbHistory(winProbData.history || []);
+        winProbCycleRef.current = winProbData.winProbability?.cycle ?? null;
+      }
+      setWinProbUpdating(false);
       setWsEnabled(true);
     } catch (err) {
       setError(getApiErrorMessage(err, 'Failed to load live match data.'));
     } finally {
       setLoading(false);
+      setWinProbLoading(false);
     }
   }, [matchId]);
 
@@ -97,12 +112,13 @@ export function useMatch(matchId = 'demo') {
     let active = true;
     const init = async () => {
       try {
-        const [details, allBalls, lb, chat, summary] = await Promise.all([
+        const [details, allBalls, lb, chat, summary, winProbData] = await Promise.all([
           fetchMatchDetails(matchId),
           fetchBallsSince(matchId, 0),
           fetchLeaderboard(matchId),
           fetchChatMessages(matchId),
           fetchMatchSummary(matchId).catch(() => null),
+          fetchWinProbability(matchId).catch(() => null),
         ]);
         if (!active) return;
 
@@ -113,13 +129,22 @@ export function useMatch(matchId = 'demo') {
         setLeaderboard(lb);
         setChatMessages(chat);
         setAiSummary(summary);
+        if (winProbData) {
+          setWinProbability(winProbData.winProbability || null);
+          setWinProbHistory(winProbData.history || []);
+          winProbCycleRef.current = winProbData.winProbability?.cycle ?? null;
+        }
+        setWinProbUpdating(false);
         setError(null);
         setWsEnabled(true);
       } catch (err) {
         if (!active) return;
         setError(getApiErrorMessage(err, 'Failed to load live match data.'));
       } finally {
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+          setWinProbLoading(false);
+        }
       }
     };
 
@@ -157,6 +182,7 @@ export function useMatch(matchId = 'demo') {
         if (prev.some((b) => b.seq === ball.seq)) return prev;
         return [ball, ...prev].slice(0, 80);
       });
+      setWinProbUpdating(true);
       scheduleDetailsRefresh();
       if ((ball.isLegalDelivery && ball.ball === 6) || ball.isWicket) {
         void refreshPredictions();
@@ -164,6 +190,61 @@ export function useMatch(matchId = 'demo') {
     },
     [scheduleDetailsRefresh, refreshPredictions]
   );
+
+  const handleWinProbability = useCallback((data) => {
+    setWinProbLoading(false);
+    setWinProbUpdating(false);
+
+    setWinProbability((prev) => {
+      if (
+        prev &&
+        data.cycle === prev.cycle &&
+        data.seq < prev.seq
+      ) {
+        return prev;
+      }
+      return data;
+    });
+
+    const cycleChanged =
+      winProbCycleRef.current !== null &&
+      data.cycle !== undefined &&
+      data.cycle !== winProbCycleRef.current;
+
+    if (data.cycle !== undefined) {
+      winProbCycleRef.current = data.cycle;
+    }
+
+    if (!data.available) {
+      if (cycleChanged) {
+        setWinProbHistory([]);
+      }
+      return;
+    }
+
+    const point = {
+      seq: data.seq,
+      innings: data.innings,
+      overs: data.overs,
+      score: data.currentScore,
+      battingTeam: data.battingTeam,
+      bowlingTeam: data.bowlingTeam,
+      battingTeamProbability: data.battingTeamProbability,
+      bowlingTeamProbability: data.bowlingTeamProbability,
+      calculatedAt: data.calculatedAt,
+    };
+
+    setWinProbHistory((prev) => {
+      const base = cycleChanged ? [] : prev;
+      const existingIdx = base.findIndex((p) => p.seq === point.seq);
+      if (existingIdx !== -1) {
+        const copy = [...base];
+        copy[existingIdx] = point;
+        return copy;
+      }
+      return [...base, point].sort((a, b) => a.seq - b.seq);
+    });
+  }, []);
 
   const handleChat = useCallback((message) => {
     setChatMessages((prev) => {
@@ -198,6 +279,7 @@ export function useMatch(matchId = 'demo') {
     onChat: handleChat,
     onLeaderboard: handleLeaderboard,
     onCommentary: handleCommentary,
+    onWinProbability: handleWinProbability,
   });
 
   return {
@@ -207,6 +289,10 @@ export function useMatch(matchId = 'demo') {
     chatMessages,
     myPredictions,
     aiSummary,
+    winProbability,
+    winProbHistory,
+    winProbLoading,
+    winProbUpdating,
     loading,
     error,
     wsStatus,
