@@ -8,13 +8,16 @@ import { env } from '../src/config/env.js';
 import { Ball } from '../src/models/Ball.js';
 import { Match } from '../src/models/Match.js';
 import { WinProbabilitySnapshot } from '../src/models/WinProbabilitySnapshot.js';
-import { ensureMatch, recordDelivery } from '../src/services/cricketEngine.js';
+import { ensureMatch, recordDelivery, startNewMatchCycle } from '../src/services/cricketEngine.js';
 import { generateWinProbabilityExplanation } from '../src/services/matchQAService.js';
 import { attachWinProbabilityHandlers } from '../src/services/winProbabilityRealtime.js';
 import {
+  calculateAndStoreMatchWinProbability,
   clearWinProbabilityCache,
   computeWinProbability,
   createSeededRng,
+  getCachedWinProbability,
+  PROBABILITY_MODE,
 } from '../src/services/winProbabilityService.js';
 import { ConnectionManager } from '../src/websocket/connectionManager.js';
 import { attachWebSocketServer } from '../src/websocket/websocketServer.js';
@@ -153,16 +156,34 @@ describe('Win Probability Predictor — Unit Edge Cases & Determinism', () => {
     assert.equal(noBallsLeft.bowlingTeamProbability, 100);
   });
 
-  it('handles ties and completed matches accurately', async () => {
+  it('handles ties, tie-adjusted win share, and mutually exclusive outcomes consistently', async () => {
     const tie = await computeWinProbability(
       { ...baseChase, runs: 159, wickets: 10, legalBalls: 105, status: 'COMPLETED' },
       { simulationCount: 1000 }
     );
     assert.equal(tie.available, true);
     assert.equal(tie.status, 'TIE');
+    assert.equal(tie.probabilityMode, PROBABILITY_MODE);
     assert.equal(tie.battingTeamProbability, 50);
     assert.equal(tie.bowlingTeamProbability, 50);
     assert.equal(tie.tieProbability, 100);
+    assert.deepEqual(tie.outcomes, { battingWin: 0, bowlingWin: 0, tie: 100 });
+
+    // Live chase with 1 ball left and 2 runs needed to win (1 run ties) -> non-zero tie probability
+    const liveTiePossible = await computeWinProbability(
+      { ...baseChase, runs: 158, wickets: 4, legalBalls: 119 },
+      { simulationCount: 5000, seed: 42 }
+    );
+    assert.ok(liveTiePossible.tieProbability > 0);
+    assert.equal(
+      Math.round((liveTiePossible.battingTeamProbability + liveTiePossible.bowlingTeamProbability) * 10) / 10,
+      100
+    );
+    const outcomeSum =
+      liveTiePossible.outcomes.battingWin +
+      liveTiePossible.outcomes.bowlingWin +
+      liveTiePossible.outcomes.tie;
+    assert.equal(Math.round(outcomeSum * 10) / 10, 100);
 
     const wonCompleted = await computeWinProbability(
       { ...baseChase, runs: 162, wickets: 6, legalBalls: 118, status: 'COMPLETED' },
@@ -170,6 +191,30 @@ describe('Win Probability Predictor — Unit Edge Cases & Determinism', () => {
     );
     assert.equal(wonCompleted.battingTeamProbability, 100);
     assert.equal(wonCompleted.bowlingTeamProbability, 0);
+    assert.deepEqual(wonCompleted.outcomes, { battingWin: 100, bowlingWin: 0, tie: 0 });
+  });
+
+  it('uses exact simulation upper bound for unreachable targets and prevents infinite loops', async () => {
+    // 10 runs needed off 1 ball exceeds default upper bound (6 + 3*1 = 9) -> deterministic 0/100 shortcut
+    const impossible = await computeWinProbability(
+      { ...baseChase, runs: 150, wickets: 2, legalBalls: 119 },
+      { simulationCount: 1000, seed: 11 }
+    );
+    assert.equal(impossible.battingTeamProbability, 0);
+    assert.equal(impossible.bowlingTeamProbability, 100);
+    assert.equal(impossible.simulationCount, 0);
+
+    // 100% illegal-delivery custom table must still terminate cleanly due to streak & iteration cap
+    const allWideOutcomes = [{ key: 'wide', runs: 1, isLegal: false, isWicket: false, prob: 1.0 }];
+    const terminated = await computeWinProbability(
+      { ...baseChase, runs: 150, wickets: 0, legalBalls: 118 },
+      { simulationCount: 100, deliveryOutcomes: allWideOutcomes, seed: 1 }
+    );
+    assert.equal(terminated.available, true);
+    assert.equal(
+      Math.round((terminated.battingTeamProbability + terminated.bowlingTeamProbability) * 10) / 10,
+      100
+    );
   });
 
   it('returns explicit unavailable state during 1st innings with simulation projection', async () => {
@@ -352,5 +397,44 @@ describe('Win Probability Predictor — REST, WebSocket & Gemini Integration', (
     });
     assert.equal(fallbackResult.source, 'fallback');
     assert.ok(fallbackResult.explanation.includes(String(originalBat)));
+  });
+
+  it('prevents stale cache overwrites, recovers snapshot after cache clear, and isolates match cycles', async () => {
+    const latestMatch = await Match.findOne({ matchId }).lean();
+    assert.ok(latestMatch);
+
+    // Ensure latest snapshot (seq 7) is cached
+    await calculateAndStoreMatchWinProbability(latestMatch, { simulationCount: 200 });
+    assert.equal(getCachedWinProbability(matchId)?.seq, 7);
+
+    // Attempt to calculate an older seq (seq 6) -> must NOT overwrite seq 7 in cache
+    await calculateAndStoreMatchWinProbability(
+      { ...latestMatch, lastSeq: 6, runs: 0, legalBalls: 0 },
+      { simulationCount: 200 }
+    );
+    assert.equal(getCachedWinProbability(matchId)?.seq, 7);
+
+    // Simulate backend restart by clearing in-memory cache -> REST must recover seq 7 from MongoDB
+    clearWinProbabilityCache(matchId);
+    assert.equal(getCachedWinProbability(matchId), null);
+
+    const recovered = await request(`/api/matches/${matchId}/win-probability`);
+    assert.equal(recovered.status, 200);
+    assert.equal(recovered.data.winProbability.seq, 7);
+    assert.equal(recovered.data.winProbability.probabilityMode, PROBABILITY_MODE);
+    assert.ok(recovered.data.winProbability.outcomes);
+    assert.deepEqual(
+      recovered.data.history.map((h) => h.seq),
+      [6, 7]
+    );
+
+    // Starting a new match cycle must isolate probability history for cycle 2
+    await startNewMatchCycle(matchId);
+    clearWinProbabilityCache(matchId);
+    const cycle2Res = await request(`/api/matches/${matchId}/win-probability`);
+    assert.equal(cycle2Res.status, 200);
+    assert.equal(cycle2Res.data.winProbability.cycle, 2);
+    assert.equal(cycle2Res.data.winProbability.available, false);
+    assert.deepEqual(cycle2Res.data.history, []);
   });
 });

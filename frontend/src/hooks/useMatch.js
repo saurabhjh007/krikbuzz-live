@@ -246,6 +246,24 @@ export function useMatch(matchId = 'demo') {
     });
   }, []);
 
+  const handleReconnect = useCallback(async () => {
+    void refreshDetails();
+    void refreshLeaderboard();
+    void refreshPredictions();
+    try {
+      const winProbData = await fetchWinProbability(matchId);
+      if (winProbData?.winProbability) {
+        setWinProbability(winProbData.winProbability);
+        setWinProbHistory(winProbData.history || []);
+        winProbCycleRef.current = winProbData.winProbability.cycle ?? winProbCycleRef.current;
+      }
+    } catch {
+      // Keep existing state if recovery request fails transiently
+    } finally {
+      setWinProbUpdating(false);
+    }
+  }, [matchId, refreshDetails, refreshLeaderboard, refreshPredictions]);
+
   const handleChat = useCallback((message) => {
     setChatMessages((prev) => {
       if (prev.some((m) => m.id === message.id)) return prev;
@@ -280,6 +298,7 @@ export function useMatch(matchId = 'demo') {
     onLeaderboard: handleLeaderboard,
     onCommentary: handleCommentary,
     onWinProbability: handleWinProbability,
+    onReconnect: handleReconnect,
   });
 
   return {

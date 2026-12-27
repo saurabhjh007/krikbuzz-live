@@ -15,6 +15,7 @@ export function useWebSocket({
   onLeaderboard,
   onCommentary,
   onWinProbability,
+  onReconnect,
 }) {
   const [status, setStatus] = useState('disconnected'); // connecting | connected | reconnecting | disconnected
   const lastSeqRef = useRef(Math.max(0, initialSince));
@@ -25,6 +26,7 @@ export function useWebSocket({
     onLeaderboard,
     onCommentary,
     onWinProbability,
+    onReconnect,
   });
 
   useEffect(() => {
@@ -34,8 +36,9 @@ export function useWebSocket({
       onLeaderboard,
       onCommentary,
       onWinProbability,
+      onReconnect,
     };
-  }, [onBall, onChat, onLeaderboard, onCommentary, onWinProbability]);
+  }, [onBall, onChat, onLeaderboard, onCommentary, onWinProbability, onReconnect]);
 
   useEffect(() => {
     if (initialSince > lastSeqRef.current) {
@@ -69,8 +72,12 @@ export function useWebSocket({
           socket.close();
           return;
         }
+        const wasReconnect = attempt > 0;
         attempt = 0;
         setStatus('connected');
+        if (wasReconnect) {
+          callbacksRef.current.onReconnect?.();
+        }
       };
 
       socket.onmessage = (event) => {

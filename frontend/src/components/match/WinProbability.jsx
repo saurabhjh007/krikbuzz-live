@@ -150,9 +150,16 @@ export function WinProbability({
                 Need {winProbability.runsRemaining} off {winProbability.ballsRemaining}b ·{' '}
                 {winProbability.wicketsRemaining} wkts left
               </span>
-              {winProbability.tieProbability > 0 && (
-                <span>Simulated Tie: {winProbability.tieProbability.toFixed(1)}%</span>
-              )}
+              {winProbability.tieProbability > 0 && winProbability.outcomes ? (
+                <span>
+                  Win share (ties split 50/50) · Mutually exclusive:{' '}
+                  {winProbability.outcomes.battingWin.toFixed(1)}% /{' '}
+                  {winProbability.outcomes.tie.toFixed(1)}% tie /{' '}
+                  {winProbability.outcomes.bowlingWin.toFixed(1)}%
+                </span>
+              ) : winProbability.tieProbability > 0 ? (
+                <span>Win share (ties {winProbability.tieProbability.toFixed(1)}% split 50/50)</span>
+              ) : null}
             </div>
           </div>
 

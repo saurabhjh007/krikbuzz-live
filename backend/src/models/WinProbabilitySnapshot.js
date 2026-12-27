@@ -70,6 +70,18 @@ const winProbabilitySnapshotSchema = new mongoose.Schema(
       min: 0,
       max: 100,
     },
+    outcomes: {
+      type: {
+        battingWin: Number,
+        bowlingWin: Number,
+        tie: Number,
+      },
+      default: null,
+    },
+    probabilityMode: {
+      type: String,
+      default: null,
+    },
     target: {
       type: Number,
       default: null,

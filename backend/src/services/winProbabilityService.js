@@ -12,8 +12,11 @@ export const MODEL_DISCLAIMER =
  * Documented, uncalibrated baseline per-delivery outcome weights for limited-overs cricket.
  * Sum of probabilities = 1.00.
  *
- * Illegal deliveries (wide, no-ball) add runs without consuming a legal ball.
- * Legal deliveries consume 1 legal ball.
+ * Simplifications documented for model transparency:
+ * - Illegal deliveries (wide, no-ball) award 1 run, do not consume a legal ball,
+ *   and do not trigger wickets, extra bat runs, or free hits.
+ * - Legal deliveries consume 1 legal ball; wickets award 0 runs.
+ * - Individual batter/bowler skill and venue/pitch ratings are not modeled.
  */
 export const DEFAULT_DELIVERY_OUTCOMES = Object.freeze([
   { key: 'wide', runs: 1, isLegal: false, isWicket: false, prob: 0.04 },
@@ -29,6 +32,7 @@ export const DEFAULT_DELIVERY_OUTCOMES = Object.freeze([
 
 const MAX_ILLEGAL_STREAK_PER_LEGAL_BALL = 3;
 const CHUNK_SIZE = 2500;
+export const PROBABILITY_MODE = 'tie-adjusted-win-share';
 
 /**
  * Deterministic PRNG (Mulberry32) for reproducible seeded simulations in tests.
@@ -87,6 +91,23 @@ function clampPct(value) {
 }
 
 /**
+ * Computes the exact upper bound on runs scoreable per remaining legal ball
+ * under this simulation model's bounded illegal-streak rule.
+ */
+function getMaxSimulatedRunsPerLegalBall(outcomes) {
+  let maxLegalRuns = 0;
+  let maxIllegalRuns = 0;
+  for (const outcome of outcomes) {
+    if (outcome.isLegal) {
+      if (outcome.runs > maxLegalRuns) maxLegalRuns = outcome.runs;
+    } else if (outcome.runs > maxIllegalRuns) {
+      maxIllegalRuns = outcome.runs;
+    }
+  }
+  return maxLegalRuns + MAX_ILLEGAL_STREAK_PER_LEGAL_BALL * maxIllegalRuns;
+}
+
+/**
  * Simulates a single remaining innings from `(runs, wickets, legalBalls)` until:
  * - `target` is reached (if provided),
  * - 10 wickets fall, or
@@ -106,8 +127,11 @@ function simulateSingleInnings({
   let wickets = startWickets;
   let legalBalls = startLegalBalls;
   let consecutiveIllegal = 0;
+  let iterations = 0;
+  const maxIterations = (maxLegalBalls - startLegalBalls) * (MAX_ILLEGAL_STREAK_PER_LEGAL_BALL + 1) + 10;
 
-  while (wickets < MAX_WICKETS && legalBalls < maxLegalBalls) {
+  while (wickets < MAX_WICKETS && legalBalls < maxLegalBalls && iterations < maxIterations) {
+    iterations += 1;
     if (target !== null && runs >= target) {
       return { runs, wickets, legalBalls, outcome: 'WIN' };
     }
@@ -405,17 +429,24 @@ export async function computeWinProbability(
 
   const buildChaseResponse = ({
     chaseStatus,
-    battingProb,
-    tieProb = 0,
+    battingWinPct,
+    tiePct = 0,
     simsRun = 0,
   }) => {
-    const clampedBat = clampPct(battingProb);
+    const cleanBatWin = clampPct(battingWinPct);
+    const cleanTie = Math.min(clampPct(tiePct), round1(Math.max(0, 100 - cleanBatWin)));
+    const cleanBowlWin = round1(Math.max(0, 100 - cleanBatWin - cleanTie));
+
+    // Tie-adjusted win share (wins + 0.5 * ties) keeps two-team probabilities summing strictly to 100
+    const clampedBat = clampPct(cleanBatWin + cleanTie * 0.5);
     const clampedBowl = round1(100 - clampedBat);
+
     const payload = {
       available: true,
       status: chaseStatus,
       unavailableReason: null,
       modelType: MODEL_TYPE,
+      probabilityMode: PROBABILITY_MODE,
       simulationCount: simsRun,
       isHistoricalModel: false,
       disclaimer: MODEL_DISCLAIMER,
@@ -427,7 +458,12 @@ export async function computeWinProbability(
       bowlingTeam,
       battingTeamProbability: clampedBat,
       bowlingTeamProbability: clampedBowl,
-      tieProbability: clampPct(tieProb),
+      tieProbability: cleanTie,
+      outcomes: {
+        battingWin: cleanBatWin,
+        bowlingWin: cleanBowlWin,
+        tie: cleanTie,
+      },
       runs,
       wickets,
       currentScore,
@@ -449,24 +485,47 @@ export async function computeWinProbability(
 
   // Deterministic edge cases (target reached, all-out, no balls left, completed match)
   if (runs >= target) {
-    return buildChaseResponse({ chaseStatus: 'DECIDED', battingProb: 100, tieProb: 0 });
+    return buildChaseResponse({
+      chaseStatus: 'DECIDED',
+      battingWinPct: 100,
+      bowlingWinPct: 0,
+      tiePct: 0,
+    });
   }
 
   const inningsEnded = status === 'COMPLETED' || wickets >= MAX_WICKETS || ballsRemaining === 0;
   if (inningsEnded) {
     if (runs === target - 1) {
-      return buildChaseResponse({ chaseStatus: 'TIE', battingProb: 50, tieProb: 100 });
+      return buildChaseResponse({
+        chaseStatus: 'TIE',
+        battingWinPct: 0,
+        bowlingWinPct: 0,
+        tiePct: 100,
+      });
     }
-    return buildChaseResponse({ chaseStatus: 'DECIDED', battingProb: 0, tieProb: 0 });
+    return buildChaseResponse({
+      chaseStatus: 'DECIDED',
+      battingWinPct: 0,
+      bowlingWinPct: 100,
+      tiePct: 0,
+    });
   }
 
-  // Guard mathematically unreachable targets even with extreme extras
-  if (runsRemaining > ballsRemaining * 18) {
-    return buildChaseResponse({ chaseStatus: 'LIVE_CHASE', battingProb: 0, tieProb: 0, simsRun: effectiveSims });
+  // Exact upper bound of the simulation model (never used as an expected scoring rate)
+  const maxSimulatedRunsRemaining = ballsRemaining * getMaxSimulatedRunsPerLegalBall(deliveryOutcomes);
+  if (runsRemaining > maxSimulatedRunsRemaining) {
+    return buildChaseResponse({
+      chaseStatus: 'DECIDED',
+      battingWinPct: 0,
+      bowlingWinPct: 100,
+      tiePct: 0,
+      simsRun: 0,
+    });
   }
 
   let wins = 0;
   let ties = 0;
+  let losses = 0;
 
   for (let i = 0; i < effectiveSims; i += 1) {
     const sim = simulateSingleInnings({
@@ -482,20 +541,18 @@ export async function computeWinProbability(
 
     if (sim.outcome === 'WIN') wins += 1;
     else if (sim.outcome === 'TIE') ties += 1;
+    else losses += 1;
 
     if (yieldEveryChunk && (i + 1) % CHUNK_SIZE === 0 && i + 1 < effectiveSims) {
       await new Promise((resolve) => setImmediate(resolve));
     }
   }
 
-  // Split tied simulations evenly between the two sides so team probabilities always sum to 100%
-  const winSharePct = ((wins + ties * 0.5) / effectiveSims) * 100;
-  const tiePct = (ties / effectiveSims) * 100;
-
   return buildChaseResponse({
     chaseStatus: 'LIVE_CHASE',
-    battingProb: winSharePct,
-    tieProb: tiePct,
+    battingWinPct: (wins / effectiveSims) * 100,
+    bowlingWinPct: (losses / effectiveSims) * 100,
+    tiePct: (ties / effectiveSims) * 100,
     simsRun: effectiveSims,
   });
 }
@@ -597,6 +654,8 @@ export async function calculateAndStoreMatchWinProbability(
           battingTeamProbability: prediction.battingTeamProbability,
           bowlingTeamProbability: prediction.bowlingTeamProbability,
           tieProbability: prediction.tieProbability,
+          outcomes: prediction.outcomes || null,
+          probabilityMode: prediction.probabilityMode || null,
           target: prediction.target,
           projectedScore: prediction.projectedScore,
           explanation: prediction.explanation,
@@ -608,7 +667,15 @@ export async function calculateAndStoreMatchWinProbability(
       { upsert: true, returnDocument: 'after' }
     );
 
-    latestCache.set(normalizedId, prediction);
+    // Never allow a slower older calculation to overwrite a newer snapshot in cache
+    const currentCached = latestCache.get(normalizedId);
+    if (
+      !currentCached ||
+      cycle > currentCached.cycle ||
+      (cycle === currentCached.cycle && seq >= currentCached.seq)
+    ) {
+      latestCache.set(normalizedId, prediction);
+    }
     return prediction;
   })();
 
@@ -647,6 +714,7 @@ export async function getMatchWinProbabilityAndHistory(matchId) {
         status: existingDoc.status,
         unavailableReason: existingDoc.unavailableReason || null,
         modelType: MODEL_TYPE,
+        probabilityMode: existingDoc.probabilityMode || (existingDoc.available ? PROBABILITY_MODE : null),
         simulationCount: existingDoc.available ? env.winProbSimulations : 0,
         isHistoricalModel: false,
         disclaimer: MODEL_DISCLAIMER,
@@ -659,6 +727,7 @@ export async function getMatchWinProbabilityAndHistory(matchId) {
         battingTeamProbability: existingDoc.battingTeamProbability,
         bowlingTeamProbability: existingDoc.bowlingTeamProbability,
         tieProbability: existingDoc.tieProbability,
+        outcomes: existingDoc.outcomes || null,
         currentScore: existingDoc.score,
         overs: existingDoc.overs,
         target: existingDoc.target,
