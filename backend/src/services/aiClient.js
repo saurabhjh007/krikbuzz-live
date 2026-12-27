@@ -1,5 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
-import { env } from '../config/env.js';
+import { DEFAULT_GEMINI_MODEL, env } from '../config/env.js';
 
 const withTimeout = (promise, timeoutMs) =>
   new Promise((resolve, reject) => {
@@ -27,7 +27,7 @@ const withTimeout = (promise, timeoutMs) =>
 export class GeminiAIClient {
   constructor({ apiKey = env.geminiApiKey, model = env.geminiModel } = {}) {
     this.apiKey = (apiKey || '').trim();
-    this.model = (model || 'gemini-2.5-flash').trim();
+    this.model = (model || DEFAULT_GEMINI_MODEL).trim();
     this.sdkClient = this.apiKey ? new GoogleGenAI({ apiKey: this.apiKey }) : null;
   }
 

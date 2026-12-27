@@ -154,7 +154,7 @@ The Vite dev server proxies `/api` and `/ws` to `http://localhost:5000`. Open `h
 | `DEMO_MATCH_ID` | No | `demo` | Primary continuous simulated match ID |
 | `SIMULATION_INTERVAL_MS` | No | `3000` | Delivery interval (capped ≤ `3000ms`) |
 | `GEMINI_API_KEY` | No | — | Google Gemini API key (backend only) |
-| `GEMINI_MODEL` | No | `gemini-2.5-flash` | Gemini model ID (swappable) |
+| `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Gemini model ID (swappable) |
 
 ### Frontend (`frontend/.env`)
 | Variable | Required | Description |

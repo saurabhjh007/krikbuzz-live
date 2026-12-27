@@ -30,6 +30,7 @@ const parseOrigins = (value) => {
 };
 
 const nodeEnv = process.env.NODE_ENV || 'development';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 export const env = Object.freeze({
   nodeEnv,
@@ -54,7 +55,7 @@ export const env = Object.freeze({
     'SIMULATION_INTERVAL_MS'
   ),
   geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
-  geminiModel: (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim(),
+  geminiModel: (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim(),
   winProbSimulations: parsePositiveInt(
     process.env.WIN_PROB_SIMULATIONS,
     10000,

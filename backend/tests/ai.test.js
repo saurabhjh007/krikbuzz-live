@@ -3,10 +3,10 @@ import http from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import { createApp } from '../src/app.js';
 import { connectDB, disconnectDB } from '../src/config/db.js';
-import { env } from '../src/config/env.js';
+import { DEFAULT_GEMINI_MODEL, env } from '../src/config/env.js';
 import { Ball } from '../src/models/Ball.js';
 import { Match } from '../src/models/Match.js';
-import { setAIClient } from '../src/services/aiClient.js';
+import { GeminiAIClient, setAIClient } from '../src/services/aiClient.js';
 import { generateBallCommentary } from '../src/services/aiCommentaryService.js';
 import {
   createGeminiModerationProvider,
@@ -195,5 +195,14 @@ describe('Phase 7: AI Integration & Grounding', () => {
     const summary = await request(`/api/matches/${matchId}/summary`);
     assert.equal(summary.status, 200);
     assert.match(summary.data.summary, /13\/1/);
+  });
+
+  it('GeminiAIClient defaults to gemini-3.5-flash-lite and supports GEMINI_MODEL override', () => {
+    assert.equal(DEFAULT_GEMINI_MODEL, 'gemini-3.5-flash-lite');
+    const defaultClient = new GeminiAIClient({ apiKey: '', model: '' });
+    assert.equal(defaultClient.getModel(), 'gemini-3.5-flash-lite');
+
+    const customClient = new GeminiAIClient({ apiKey: '', model: 'gemini-custom-test' });
+    assert.equal(customClient.getModel(), 'gemini-custom-test');
   });
 });
