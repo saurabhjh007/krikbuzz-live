@@ -2,6 +2,13 @@ import http from 'node:http';
 import { createApp } from './app.js';
 import { connectDB, disconnectDB } from './config/db.js';
 import { env, validateEnv } from './config/env.js';
+import { Match } from './models/Match.js';
+import { getAIClient } from './services/aiClient.js';
+import { generateBallCommentary } from './services/aiCommentaryService.js';
+import {
+  createGeminiModerationProvider,
+  setModerationProvider,
+} from './services/chatModerationService.js';
 import { onBallPersisted } from './services/cricketEngine.js';
 import { getLeaderboard } from './services/leaderboardService.js';
 import { handleBallForPredictions } from './services/predictionService.js';
@@ -88,6 +95,13 @@ const startServer = async () => {
   }
 
   const app = createApp();
+  const aiClient = getAIClient();
+  if (aiClient.isAvailable()) {
+    setModerationProvider(createGeminiModerationProvider(aiClient));
+    console.log(`[ai] Gemini AI enabled (model: ${aiClient.getModel()})`);
+  } else {
+    console.warn('[ai] GEMINI_API_KEY not configured — using deterministic fallbacks.');
+  }
 
   // Created explicitly so the native WebSocket server (ws) attaches cleanly to /ws
   server = http.createServer(app);
@@ -113,6 +127,28 @@ const startServer = async () => {
       .catch((error) => {
         console.error('[predictions] Failed to lock/score over:', error.message);
       });
+
+    // Fire-and-forget async AI commentary (never blocks live ball delivery)
+    if (aiClient.isAvailable()) {
+      void Match.findOne({ matchId: ball.matchId })
+        .select('battingTeam runs wickets overs runRate')
+        .lean()
+        .then((matchSnapshot) => generateBallCommentary({ ball, matchSnapshot, aiClient }))
+        .then((result) => {
+          if (result.source === 'gemini') {
+            connectionManager.broadcastEvent(ball.matchId, {
+              type: 'commentary',
+              matchId: ball.matchId,
+              seq: ball.seq,
+              commentary: result.commentary,
+              source: 'gemini',
+            });
+          }
+        })
+        .catch((error) => {
+          console.warn('[ai-commentary] Background update skipped:', error.message);
+        });
+    }
   });
 
   await new Promise((resolve, reject) => {

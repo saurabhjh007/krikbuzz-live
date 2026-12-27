@@ -78,3 +78,34 @@ export async function moderateChatMessage(text) {
 
   return baseline;
 }
+
+/**
+ * Builds a Gemini-backed moderation provider that classifies harassment, hate speech,
+ * threats, and targeted abuse. Falls back safely to deterministic moderation on failure.
+ */
+export function createGeminiModerationProvider(aiClient) {
+  return async (text) => {
+    if (!aiClient?.isAvailable()) {
+      return null;
+    }
+
+    const raw = await aiClient.generateText({
+      systemInstruction:
+        'You are a strict live-sports chat moderator. Detect harassment, hate speech, threats, targeted abuse, slurs, or serious abusive content. Normal cricket banter (e.g. "what a smash", "unlucky bowler", "go team") is allowed. Respond ONLY with valid JSON: {"allowed": true} or {"allowed": false, "reason": "short reason"}.',
+      prompt: `Message to moderate: ${JSON.stringify(text)}`,
+      temperature: 0,
+      maxOutputTokens: 60,
+      timeoutMs: 3000,
+    });
+
+    const cleaned = raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+    const parsed = JSON.parse(cleaned);
+    if (typeof parsed.allowed !== 'boolean') {
+      throw new Error('Malformed moderation JSON from Gemini');
+    }
+    return {
+      allowed: parsed.allowed,
+      reason: parsed.reason || null,
+    };
+  };
+}
