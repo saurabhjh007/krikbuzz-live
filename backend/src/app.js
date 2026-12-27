@@ -4,6 +4,10 @@ import helmet from 'helmet';
 import { env } from './config/env.js';
 import { AppError, errorHandler, notFoundHandler } from './middleware/errorMiddleware.js';
 import { apiLimiter } from './middleware/rateLimitMiddleware.js';
+import authRoutes from './routes/authRoutes.js';
+import chatRoutes from './routes/chatRoutes.js';
+import matchRoutes from './routes/matchRoutes.js';
+import predictionRoutes from './routes/predictionRoutes.js';
 
 const buildCorsOptions = () => ({
   origin(origin, callback) {
@@ -39,6 +43,11 @@ export function createApp() {
   app.get('/api/health', (req, res) => {
     res.status(200).json({ status: 'ok' });
   });
+
+  app.use('/api/auth', authRoutes);
+  app.use('/api/matches', matchRoutes);
+  app.use('/api/matches', predictionRoutes);
+  app.use('/api/matches', chatRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

@@ -6,8 +6,19 @@ export const apiLimiter = rateLimit({
   limit: env.rateLimitMax,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
-  skip: (req) => req.path === '/health',
+  skip: (req) => env.isTest || req.path === '/health',
   message: {
     error: 'Too many requests, please try again later.',
+  },
+});
+
+export const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  skip: () => env.isTest,
+  message: {
+    error: 'Too many authentication attempts, please try again later.',
   },
 });

@@ -2,8 +2,15 @@ import http from 'node:http';
 import { createApp } from './app.js';
 import { connectDB, disconnectDB } from './config/db.js';
 import { env, validateEnv } from './config/env.js';
+import { onBallPersisted } from './services/cricketEngine.js';
+import { getLeaderboard } from './services/leaderboardService.js';
+import { handleBallForPredictions } from './services/predictionService.js';
+import { startDemoSimulator, stopAllSimulators } from './simulator/matchSimulator.js';
+import { connectionManager } from './websocket/connectionManager.js';
+import { attachWebSocketServer } from './websocket/websocketServer.js';
 
 let server;
+let wsController;
 let isShuttingDown = false;
 
 const shutdown = async (signal, exitCode = 0) => {
@@ -21,6 +28,13 @@ const shutdown = async (signal, exitCode = 0) => {
   forceExitTimer.unref();
 
   try {
+    stopAllSimulators();
+
+    if (wsController) {
+      await wsController.close();
+      console.log('[ws] WebSocket server closed');
+    }
+
     if (server && server.listening) {
       await new Promise((resolve, reject) => {
         server.close((error) => {
@@ -75,8 +89,31 @@ const startServer = async () => {
 
   const app = createApp();
 
-  // Created explicitly so the native WebSocket server (ws) can attach in Phase 5
+  // Created explicitly so the native WebSocket server (ws) attaches cleanly to /ws
   server = http.createServer(app);
+  wsController = attachWebSocketServer(server);
+
+  // Lock & score over predictions automatically whenever a ball is persisted
+  onBallPersisted((ball) => {
+    void handleBallForPredictions(ball)
+      .then(async (scored) => {
+        if (scored && scored.scoredCount > 0) {
+          const leaderboard = await getLeaderboard(ball.matchId);
+          connectionManager.broadcastEvent(ball.matchId, {
+            type: 'leaderboard',
+            matchId: ball.matchId,
+            over: ball.over,
+            innings: ball.innings,
+            actualRuns: scored.actualRuns,
+            actualBucket: scored.actualBucket,
+            leaderboard,
+          });
+        }
+      })
+      .catch((error) => {
+        console.error('[predictions] Failed to lock/score over:', error.message);
+      });
+  });
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -87,6 +124,10 @@ const startServer = async () => {
   });
 
   console.log(`[server] Krikbuzz Live backend listening on port ${env.port} (${env.nodeEnv})`);
+
+  if (env.mongodbUri && !env.isTest) {
+    await startDemoSimulator();
+  }
 };
 
 startServer().catch((error) => {

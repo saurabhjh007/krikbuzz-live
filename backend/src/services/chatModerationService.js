@@ -1,0 +1,80 @@
+/**
+ * Pluggable chat moderation service.
+ * Phase 6 uses a deterministic fallback policy.
+ * Phase 7 plugs Gemini AI moderation in via setModerationProvider() while keeping
+ * this fallback active whenever AI is unavailable or times out.
+ */
+
+const BLOCKED_PATTERNS = [
+  /\b(kill\s+yourself|kys|i\s+will\s+kill\s+you|murder\s+you|die\s+you)\b/i,
+  /\b(terrorist|rape|rapist|lynch)\b/i,
+  /\b(fuck\s+you|fucking\s+idiot|motherfucker|asshole|bitch|bastard|slut|whore|cunt|dickhead|retard|faggot|nigger|chutiya|madarchod|behenchod|bhosdike|harami|randi)\b/i,
+  /\b(go\s+back\s+to\s+your\s+country|hate\s+all\s+\w+)\b/i,
+  /\b(you\s+are\s+a\s+(loser|moron|scum|vermin|trash))\b/i,
+];
+
+let externalModerationProvider = null;
+
+/**
+ * Registers an optional AI moderation provider (e.g. Gemini in Phase 7).
+ * Provider must accept `text` and return `{ allowed: boolean, reason?: string }`.
+ */
+export function setModerationProvider(provider) {
+  externalModerationProvider = provider;
+}
+
+export function fallbackModerateText(text) {
+  const normalized = String(text || '').trim();
+  if (!normalized) {
+    return {
+      allowed: false,
+      reason: 'Message cannot be empty.',
+      provider: 'fallback',
+    };
+  }
+
+  for (const pattern of BLOCKED_PATTERNS) {
+    if (pattern.test(normalized)) {
+      return {
+        allowed: false,
+        reason: 'Message blocked due to abusive or harmful language.',
+        provider: 'fallback',
+      };
+    }
+  }
+
+  return {
+    allowed: true,
+    reason: null,
+    provider: 'fallback',
+  };
+}
+
+/**
+ * Moderates a fan chat message. Uses the configured AI provider when available,
+ * gracefully falling back to deterministic safety rules on error/timeout.
+ */
+export async function moderateChatMessage(text) {
+  // Always run deterministic baseline screen first for instant protection against severe abuse
+  const baseline = fallbackModerateText(text);
+  if (!baseline.allowed) {
+    return baseline;
+  }
+
+  if (typeof externalModerationProvider === 'function') {
+    try {
+      const result = await externalModerationProvider(text);
+      if (result && typeof result.allowed === 'boolean') {
+        return {
+          allowed: result.allowed,
+          reason: result.allowed ? null : result.reason || 'Message flagged by AI moderation.',
+          provider: 'gemini',
+        };
+      }
+    } catch (error) {
+      console.warn('[moderation] AI provider failed, using fallback policy:', error.message);
+    }
+  }
+
+  return baseline;
+}
